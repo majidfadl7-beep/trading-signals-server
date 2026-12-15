@@ -1,0 +1,207 @@
+import asyncio
+import json
+import logging
+import os
+from datetime import datetime, timezone
+
+import httpx
+import pandas as pd
+import websockets
+from fastapi import FastAPI
+from dotenv import load_dotenv
+
+from indicators import analyze_candles
+from notifier import init_firebase, send_signal_notification
+
+load_dotenv()
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("trading-server")
+
+TWELVE_DATA_API_KEY = os.getenv("TWELVE_DATA_API_KEY", "")
+TIMEFRAME = os.getenv("TIMEFRAME", "5min")
+MIN_SCORE = int(os.getenv("MIN_SCORE", "7"))
+
+# الأصول المطلوبة (يمكن تعديل NDX إلى QQQ حسب باقتك في Twelve Data)
+SYMBOLS = ["XAU/USD", "BTC/USD", "EUR/USD", "GBP/USD", "NDX"]
+
+# تخزين الشموع وآخر وقت إشعار لكل أصل لمنع التكرار
+candles_store: dict[str, pd.DataFrame] = {}
+last_alerted_candle: dict[str, str] = {}
+latest_signals: list[dict] = []
+
+app = FastAPI(title="Trading Signals Backend")
+
+
+def _interval_seconds(tf: str) -> int:
+    mapping = {
+        "1min": 60,
+        "5min": 300,
+        "15min": 900,
+        "30min": 1800,
+        "1h": 3600,
+        "4h": 14400,
+    }
+    return mapping.get(tf.lower(), 300)
+
+
+async def fetch_initial_history(symbol: str, interval: str = "5min", outputsize: int = 250) -> pd.DataFrame:
+    if not TWELVE_DATA_API_KEY:
+        return pd.DataFrame()
+
+    url = "https://api.twelvedata.com/time_series"
+    params = {
+        "symbol": symbol,
+        "interval": interval,
+        "outputsize": outputsize,
+        "apikey": TWELVE_DATA_API_KEY,
+    }
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.get(url, params=params)
+        data = resp.json()
+
+    values = data.get("values")
+    if not values:
+        logger.warning("No historical candles for %s: %s", symbol, data.get("message", data))
+        return pd.DataFrame()
+
+    df = pd.DataFrame(values)
+    # Twelve Data تعيد الأحدث أولاً؛ نعكس الترتيب ليكون من الأقدم للأحدث
+    df = df.iloc[::-1].reset_index(drop=True)
+    df.rename(columns={"datetime": "timestamp"}, inplace=True)
+    for col in ["open", "high", "low", "close", "volume"]:
+        if col not in df.columns:
+            df[col] = 0.0
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df[["timestamp", "open", "high", "low", "close", "volume"]]
+
+
+def update_candle_with_tick(symbol: str, price: float, tick_ts: float, interval: str) -> str | None:
+    """
+    يحدّث الشمعة الحالية بالـ Tick الجديد، وإذا بدأت شمعة جديدة يُعيد طابع الشمعة المغلقة للتقييم.
+    """
+    df = candles_store.get(symbol)
+    if df is None or df.empty:
+        return None
+
+    bucket_sec = _interval_seconds(interval)
+    bucket_start = int(tick_ts // bucket_sec) * bucket_sec
+    candle_ts_str = datetime.fromtimestamp(bucket_start, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    last_idx = df.index[-1]
+    last_ts = str(df.loc[last_idx, "timestamp"])
+
+    closed_candle_ts = None
+
+    if last_ts == candle_ts_str:
+        df.loc[last_idx, "close"] = price
+        if pd.isna(df.loc[last_idx, "high"]) or price > df.loc[last_idx, "high"]:
+            df.loc[last_idx, "high"] = price
+        if pd.isna(df.loc[last_idx, "low"]) or price < df.loc[last_idx, "low"]:
+            df.loc[last_idx, "low"] = price
+    else:
+        closed_candle_ts = last_ts
+        new_row = {
+            "timestamp": candle_ts_str,
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "volume": 0.0,
+        }
+        df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True).tail(300).reset_index(drop=True)
+        candles_store[symbol] = df
+
+    return closed_candle_ts
+
+
+async def evaluate_and_notify(symbol: str, candle_ts: str) -> None:
+    if last_alerted_candle.get(symbol) == candle_ts:
+        return
+
+    df = candles_store.get(symbol)
+    signal = analyze_candles(df, symbol=symbol, timeframe=TIMEFRAME, min_score=MIN_SCORE)
+    if signal:
+        last_alerted_candle[symbol] = candle_ts
+        signal["timestamp"] = candle_ts
+        latest_signals.insert(0, signal)
+        del latest_signals[50:]
+        send_signal_notification(signal)
+
+
+async def websocket_worker() -> None:
+    init_firebase()
+
+    for sym in SYMBOLS:
+        hist = await fetch_initial_history(sym, interval=TIMEFRAME, outputsize=250)
+        if not hist.empty:
+            candles_store[sym] = hist
+            logger.info("Loaded %d candles for %s", len(hist), sym)
+        await asyncio.sleep(1.0)
+
+    if not TWELVE_DATA_API_KEY:
+        logger.warning("TWELVE_DATA_API_KEY is not set. Waiting in idle mode.")
+        while True:
+            await asyncio.sleep(60)
+
+    ws_url = f"wss://ws.twelvedata.com/v1/quotes/price?apikey={TWELVE_DATA_API_KEY}"
+
+    while True:
+        try:
+            async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20) as ws:
+                subscribe_msg = {
+                    "action": "subscribe",
+                    "params": {"symbols": ",".join(SYMBOLS)},
+                }
+                await ws.send(json.dumps(subscribe_msg))
+                logger.info("Subscribed to Twelve Data WebSocket for: %s", SYMBOLS)
+
+                async for raw_msg in ws:
+                    data = json.loads(raw_msg)
+                    if data.get("event") == "price":
+                        sym = data.get("symbol")
+                        price_raw = data.get("price")
+                        if sym in SYMBOLS and price_raw is not None:
+                            price = float(price_raw)
+                            ts_val = float(data.get("timestamp") or datetime.now(timezone.utc).timestamp())
+                            closed_ts = update_candle_with_tick(sym, price, ts_val, TIMEFRAME)
+                            if closed_ts:
+                                await evaluate_and_notify(sym, closed_ts)
+        except Exception as exc:
+            logger.error("WebSocket error: %s. Reconnecting in 5s...", exc)
+            await asyncio.sleep(5)
+
+
+@app.on_event("startup")
+async def on_startup() -> None:
+    asyncio.create_task(websocket_worker())
+
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "ok",
+        "symbols_loaded": {k: len(v) for k, v in candles_store.items()},
+        "recent_signals_count": len(latest_signals),
+    }
+
+
+@app.post("/test-signal")
+def test_signal():
+    sample = {
+        "symbol": "BTC/USD",
+        "timeframe": TIMEFRAME,
+        "side": "BUY",
+        "score": 8,
+        "entry": 95000.0,
+        "sl": 94200.0,
+        "tp1": 96200.0,
+        "tp2": 97400.0,
+        "reasons": "فوق EMA 200 | SuperTrend صاعد | تقاطع MACD إيجابي",
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    sent = send_signal_notification(sample)
+    return {"notification_sent": sent, "signal": sample}
