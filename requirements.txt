@@ -3,6 +3,6 @@ uvicorn==0.30.6
 websockets==12.0
 pandas>=2.2.3,<3.0.0
 numpy>=1.26.4,<2.0.0
-pandas-ta==0.3.14b0
+pandas-ta==0.4.71b0
 httpx==0.27.2
 python-dotenv==1.0.1
