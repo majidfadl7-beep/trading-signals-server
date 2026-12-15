@@ -205,3 +205,20 @@ def test_signal():
     }
     sent = send_signal_notification(sample)
     return {"notification_sent": sent, "signal": sample}
+    @app.get("/signals")
+def get_signals(test: bool = False):
+    if test and not latest_signals:
+        sample = {
+            "symbol": "XAU/USD",
+            "timeframe": TIMEFRAME,
+            "side": "BUY",
+            "score": 8,
+            "entry": 2650.40,
+            "sl": 2638.00,
+            "tp1": 2668.00,
+            "tp2": 2685.00,
+            "reasons": "فوق EMA 200 | SuperTrend صاعد | تقاطع MACD إيجابي",
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        return {"signals": [sample]}
+    return {"signals": latest_signals}
