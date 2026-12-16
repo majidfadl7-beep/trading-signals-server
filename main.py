@@ -271,91 +271,121 @@ def web_app():
   <div id="list"></div>
 
   <script>
-    const symbols = ["الكل", "XAU/USD", "NDX", "BTC/USD", "EUR/USD", "GBP/USD"];
-    const scores = [6, 7, 8];
-    let selectedSymbol = "الكل";
-    let minScore = 7;
-    let allSignals = [];
+    var symbols = ["الكل", "XAU/USD", "NDX", "BTC/USD", "EUR/USD", "GBP/USD"];
+    var scores = [6, 7, 8];
+    var selectedSymbol = "الكل";
+    var minScore = 7;
+    var allSignals = [];
 
     function renderFilters() {
-      const symEl = document.getElementById("symbolFilters");
-      symEl.innerHTML = symbols.map(s =>
-        <button class="chip ${selectedSymbol === s ? "active" : ""}" onclick="setSymbol('${s}')">${s}</button>
-      ).join("");
+      var symEl = document.getElementById("symbolFilters");
+      var symHtml = "";
+      for (var i = 0; i < symbols.length; i++) {
+        var s = symbols[i];
+        var cls = selectedSymbol === s ? "chip active" : "chip";
+        symHtml += '<button class="' + cls + '" onclick="setSymbol(\'' + s + '\')">' + s + '</button>';
+      }
+      symEl.innerHTML = symHtml;
 
-      const scEl = document.getElementById("scoreFilters");
-      scEl.innerHTML = scores.map(sc =>
-        <button class="chip ${minScore === sc ? "active" : ""}" onclick="setScore(${sc})">القوة ${sc}/10+</button>
-      ).join("");
+      var scEl = document.getElementById("scoreFilters");
+      var scHtml = "";
+      for (var j = 0; j < scores.length; j++) {
+        var sc = scores[j];
+        var sCls = minScore === sc ? "chip active" : "chip";
+        scHtml += '<button class="' + sCls + '" onclick="setScore(' + sc + ')">القوة ' + sc + '/10+</button>';
+      }
+      scEl.innerHTML = scHtml;
     }
 
-    function setSymbol(s) { selectedSymbol = s; renderFilters(); renderList(); }
-    function setScore(sc) { minScore = sc; renderFilters(); renderList(); }
+    function setSymbol(s) {
+      selectedSymbol = s;
+      renderFilters();
+      renderList();
+    }
 
-    function copySignal(idx) {
-      const item = filteredList()[idx];
-      if (!item) return;
-      const txt = ${item.symbol} (${item.side}) | Entry: ${item.entry} | SL: ${item.sl} | TP1: ${item.tp1} | TP2: ${item.tp2};
-      navigator.clipboard?.writeText(txt);
-      alert("تم نسخ تفاصيل الصفقة");
+    function setScore(sc) {
+      minScore = sc;
+      renderFilters();
+      renderList();
     }
 
     function filteredList() {
-      return allSignals.filter(item => {
-        const okSym = selectedSymbol === "الكل" || (item.symbol || "").toLowerCase() === selectedSymbol.toLowerCase();
-        const okScore = Number(item.score || 0) >= minScore;
-        return okSym && okScore;
-      });
+      var out = [];
+      for (var i = 0; i < allSignals.length; i++) {
+        var item = allSignals[i];
+        var okSym = selectedSymbol === "الكل" || (item.symbol || "").toLowerCase() === selectedSymbol.toLowerCase();
+        var okScore = Number(item.score || 0) >= minScore;
+        if (okSym && okScore) {
+          out.push(item);
+        }
+      }
+      return out;
+    }
+
+    function copySignal(idx) {
+      var items = filteredList();
+      var item = items[idx];
+      if (!item) return;
+      var txt = (item.symbol || "") + " (" + (item.side || "") + ") | Entry: " + item.entry + " | SL: " + item.sl + " | TP1: " + item.tp1 + " | TP2: " + item.tp2;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt);
+      }
+      alert("تم نسخ تفاصيل الصفقة");
     }
 
     function renderList() {
-      const listEl = document.getElementById("list");
-      const items = filteredList();
+      var listEl = document.getElementById("list");
+      var items = filteredList();
       if (!items.length) {
-        listEl.innerHTML = <div class="status" style="text-align:center;padding:30px;">لا توجد صفقات مطابقة حالياً (يمكنك الضغط على "تجربة" لعرض نموذج).</div>;
+        listEl.innerHTML = '<div class="status" style="text-align:center;padding:30px;">لا توجد صفقات مطابقة حالياً (يمكنك الضغط على "تجربة" لعرض نموذج).</div>';
         return;
       }
-      listEl.innerHTML = items.map((s, i) => {
-        const isBuy = (s.side || "").toUpperCase() === "BUY";
-        return `
-          <div class="card">
-            <div class="card-head">
-              <strong>${s.symbol} • ${s.timeframe || "5min"}</strong>
-              <span class="${isBuy ? "badge-buy" : "badge-sell"}">${isBuy ? "شراء (BUY)" : "بيع (SELL)"} | ${s.score}/10</span>
-            </div>
-            <div class="prices">
-              <div class="price-box"><small>الدخول</small><strong>${s.entry}</strong></div>
-              <div class="price-box"><small>الوقف (SL)</small><strong style="color:#ff5252">${s.sl}</strong></div>
-              <div class="price-box"><small>هدف 1</small><strong style="color:#00e676">${s.tp1}</strong></div>
-              <div class="price-box"><small>هدف 2</small><strong style="color:#69f0ae">${s.tp2}</strong></div>
-            </div>
-            ${s.reasons ? <div class="reasons">${s.reasons}</div> : ""}
-            <div class="card-foot">
-              <span>${s.timestamp || ""}</span>
-              <button class="copy-btn" onclick="copySignal(${i})">نسخ</button>
-            </div>
-          </div>
-        `;
-      }).join("");
+      var html = "";
+      for (var i = 0; i < items.length; i++) {
+        var s = items[i];
+        var isBuy = (s.side || "").toUpperCase() === "BUY";
+        var badgeClass = isBuy ? "badge-buy" : "badge-sell";
+        var sideText = isBuy ? "شراء (BUY)" : "بيع (SELL)";
+        var reasonsHtml = s.reasons ? '<div class="reasons">' + s.reasons + '</div>' : '';
+        html += '<div class="card">' +
+          '<div class="card-head">' +
+            '<strong>' + (s.symbol || "") + ' • ' + (s.timeframe || "5min") + '</strong>' +
+            '<span class="' + badgeClass + '">' + sideText + ' | ' + s.score + '/10</span>' +
+          '</div>' +
+          '<div class="prices">' +
+            '<div class="price-box"><small>الدخول</small><strong>' + s.entry + '</strong></div>' +
+            '<div class="price-box"><small>الوقف (SL)</small><strong style="color:#ff5252">' + s.sl + '</strong></div>' +
+            '<div class="price-box"><small>هدف 1</small><strong style="color:#00e676">' + s.tp1 + '</strong></div>' +
+            '<div class="price-box"><small>هدف 2</small><strong style="color:#69f0ae">' + s.tp2 + '</strong></div>' +
+          '</div>' +
+          reasonsHtml +
+          '<div class="card-foot">' +
+            '<span>' + (s.timestamp || "") + '</span>' +
+            '<button class="copy-btn" onclick="copySignal(' + i + ')">نسخ</button>' +
+          '</div>' +
+        '</div>';
+      }
+      listEl.innerHTML = html;
     }
 
-    async function loadSignals(useTest = false) {
-      const statusEl = document.getElementById("status");
+    function loadSignals(useTest) {
+      var statusEl = document.getElementById("status");
       statusEl.textContent = "جاري التحديث...";
-      try {
-        const res = await fetch(/signals?test=${useTest});
-        const data = await res.json();
-        allSignals = data.signals || [];
-        statusEl.textContent = متصل بالسيرفر • عدد الإشارات: ${allSignals.length};
-        renderList();
-      } catch (err) {
-        statusEl.textContent = "تعذر الاتصال بالسيرفر، أعد المحاولة.";
-      }
+      fetch("/signals?test=" + Boolean(useTest))
+        .then(function(res) { return res.json(); })
+        .then(function(data) {
+          allSignals = data.signals || [];
+          statusEl.textContent = "متصل بالسيرفر • عدد الإشارات: " + allSignals.length;
+          renderList();
+        })
+        .catch(function() {
+          statusEl.textContent = "تعذر الاتصال بالسيرفر، أعد المحاولة.";
+        });
     }
 
     renderFilters();
     loadSignals(false);
-    setInterval(() => loadSignals(false), 15000);
+    setInterval(function() { loadSignals(false); }, 15000);
   </script>
 </body>
 </html>"""
