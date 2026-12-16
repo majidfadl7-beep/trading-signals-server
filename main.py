@@ -261,8 +261,8 @@ def web_app():
   <div class="top">
     <h1>تنبيهات الصفقات اللحظية</h1>
     <div class="btns">
-      <button onclick="loadSignals(true)">تجربة</button>
-      <button onclick="loadSignals(false)">تحديث</button>
+      <button id="btnTest" type="button">تجربة</button>
+      <button id="btnRefresh" type="button">تحديث</button>
     </div>
   </div>
   <div id="status" class="status">جاري الاتصال بالسيرفر...</div>
@@ -279,34 +279,38 @@ def web_app():
 
     function renderFilters() {
       var symEl = document.getElementById("symbolFilters");
-      var symHtml = "";
+      symEl.innerHTML = "";
       for (var i = 0; i < symbols.length; i++) {
-        var s = symbols[i];
-        var cls = selectedSymbol === s ? "chip active" : "chip";
-        symHtml += '<button class="' + cls + '" onclick="setSymbol(\'' + s + '\')">' + s + '</button>';
+        (function(symVal) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = selectedSymbol === symVal ? "chip active" : "chip";
+          btn.textContent = symVal;
+          btn.addEventListener("click", function() {
+            selectedSymbol = symVal;
+            renderFilters();
+            renderList();
+          });
+          symEl.appendChild(btn);
+        })(symbols[i]);
       }
-      symEl.innerHTML = symHtml;
 
       var scEl = document.getElementById("scoreFilters");
-      var scHtml = "";
+      scEl.innerHTML = "";
       for (var j = 0; j < scores.length; j++) {
-        var sc = scores[j];
-        var sCls = minScore === sc ? "chip active" : "chip";
-        scHtml += '<button class="' + sCls + '" onclick="setScore(' + sc + ')">القوة ' + sc + '/10+</button>';
+        (function(scVal) {
+          var sBtn = document.createElement("button");
+          sBtn.type = "button";
+          sBtn.className = minScore === scVal ? "chip active" : "chip";
+          sBtn.textContent = "القوة " + scVal + "/10+";
+          sBtn.addEventListener("click", function() {
+            minScore = scVal;
+            renderFilters();
+            renderList();
+          });
+          scEl.appendChild(sBtn);
+        })(scores[j]);
       }
-      scEl.innerHTML = scHtml;
-    }
-
-    function setSymbol(s) {
-      selectedSymbol = s;
-      renderFilters();
-      renderList();
-    }
-
-    function setScore(sc) {
-      minScore = sc;
-      renderFilters();
-      renderList();
     }
 
     function filteredList() {
@@ -322,9 +326,7 @@ def web_app():
       return out;
     }
 
-    function copySignal(idx) {
-      var items = filteredList();
-      var item = items[idx];
+    function copySignal(item) {
       if (!item) return;
       var txt = (item.symbol || "") + " (" + (item.side || "") + ") | Entry: " + item.entry + " | SL: " + item.sl + " | TP1: " + item.tp1 + " | TP2: " + item.tp2;
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -335,37 +337,83 @@ def web_app():
 
     function renderList() {
       var listEl = document.getElementById("list");
+      listEl.innerHTML = "";
       var items = filteredList();
       if (!items.length) {
-        listEl.innerHTML = '<div class="status" style="text-align:center;padding:30px;">لا توجد صفقات مطابقة حالياً (يمكنك الضغط على "تجربة" لعرض نموذج).</div>';
+        var emptyDiv = document.createElement("div");
+        emptyDiv.className = "status";
+        emptyDiv.style.textAlign = "center";
+        emptyDiv.style.padding = "30px";
+        emptyDiv.textContent = 'لا توجد صفقات مطابقة حالياً (يمكنك الضغط على "تجربة" لعرض نموذج).';
+        listEl.appendChild(emptyDiv);
         return;
       }
-      var html = "";
+
       for (var i = 0; i < items.length; i++) {
-        var s = items[i];
-        var isBuy = (s.side || "").toUpperCase() === "BUY";
-        var badgeClass = isBuy ? "badge-buy" : "badge-sell";
-        var sideText = isBuy ? "شراء (BUY)" : "بيع (SELL)";
-        var reasonsHtml = s.reasons ? '<div class="reasons">' + s.reasons + '</div>' : '';
-        html += '<div class="card">' +
-          '<div class="card-head">' +
-            '<strong>' + (s.symbol || "") + ' • ' + (s.timeframe || "5min") + '</strong>' +
-            '<span class="' + badgeClass + '">' + sideText + ' | ' + s.score + '/10</span>' +
-          '</div>' +
-          '<div class="prices">' +
-            '<div class="price-box"><small>الدخول</small><strong>' + s.entry + '</strong></div>' +
-            '<div class="price-box"><small>الوقف (SL)</small><strong style="color:#ff5252">' + s.sl + '</strong></div>' +
-            '<div class="price-box"><small>هدف 1</small><strong style="color:#00e676">' + s.tp1 + '</strong></div>' +
-            '<div class="price-box"><small>هدف 2</small><strong style="color:#69f0ae">' + s.tp2 + '</strong></div>' +
-          '</div>' +
-          reasonsHtml +
-          '<div class="card-foot">' +
-            '<span>' + (s.timestamp || "") + '</span>' +
-            '<button class="copy-btn" onclick="copySignal(' + i + ')">نسخ</button>' +
-          '</div>' +
-        '</div>';
+        (function(s) {
+          var isBuy = (s.side || "").toUpperCase() === "BUY";
+          var card = document.createElement("div");
+          card.className = "card";
+
+          var head = document.createElement("div");
+          head.className = "card-head";
+          var title = document.createElement("strong");
+          title.textContent = (s.symbol || "") + " • " + (s.timeframe || "5min");
+          var badge = document.createElement("span");
+          badge.className = isBuy ? "badge-buy" : "badge-sell";
+          badge.textContent = (isBuy ? "شراء (BUY)" : "بيع (SELL)") + " | " + s.score + "/10";
+          head.appendChild(title);
+          head.appendChild(badge);
+          card.appendChild(head);
+
+          var prices = document.createElement("div");
+          prices.className = "prices";
+          var boxes = [
+            { label: "الدخول", val: s.entry, color: "" },
+            { label: "الوقف (SL)", val: s.sl, color: "#ff5252" },
+            { label: "هدف 1", val: s.tp1, color: "#00e676" },
+            { label: "هدف 2", val: s.tp2, color: "#69f0ae" }
+          ];
+          for (var k = 0; k < boxes.length; k++) {
+            var b = boxes[k];
+            var box = document.createElement("div");
+            box.className = "price-box";
+            var sm = document.createElement("small");
+            sm.textContent = b.label;
+            var st = document.createElement("strong");
+            st.textContent = b.val;
+            if (b.color) st.style.color = b.color;
+            box.appendChild(sm);
+            box.appendChild(st);
+            prices.appendChild(box);
+          }
+          card.appendChild(prices);
+
+          if (s.reasons) {
+            var reasonsDiv = document.createElement("div");
+            reasonsDiv.className = "reasons";
+            reasonsDiv.textContent = s.reasons;
+            card.appendChild(reasonsDiv);
+          }
+
+          var foot = document.createElement("div");
+          foot.className = "card-foot";
+          var tsSpan = document.createElement("span");
+          tsSpan.textContent = s.timestamp || "";
+          var copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "copy-btn";
+          copyBtn.textContent = "نسخ";
+          copyBtn.addEventListener("click", function() {
+            copySignal(s);
+          });
+          foot.appendChild(tsSpan);
+          foot.appendChild(copyBtn);
+          card.appendChild(foot);
+
+          listEl.appendChild(card);
+        })(items[i]);
       }
-      listEl.innerHTML = html;
     }
 
     function loadSignals(useTest) {
@@ -382,6 +430,9 @@ def web_app():
           statusEl.textContent = "تعذر الاتصال بالسيرفر، أعد المحاولة.";
         });
     }
+
+    document.getElementById("btnTest").addEventListener("click", function() { loadSignals(true); });
+    document.getElementById("btnRefresh").addEventListener("click", function() { loadSignals(false); });
 
     renderFilters();
     loadSignals(false);
