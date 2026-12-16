@@ -23,13 +23,16 @@ logging.basicConfig(
 logger = logging.getLogger("trading-server")
 
 TWELVE_DATA_API_KEY = os.getenv("TWELVE_DATA_API_KEY", "")
-TIMEFRAME = os.getenv("TIMEFRAME", "5min")
 MIN_SCORE = int(os.getenv("MIN_SCORE", "7"))
+
+# فريمات السكالب المطلوبة
+SCALP_TIMEFRAMES = ["1min", "3min", "5min", "15min"]
 
 # الأصول المطلوبة (يمكن تعديل NDX إلى QQQ حسب باقتك في Twelve Data)
 SYMBOLS = ["XAU/USD", "BTC/USD", "EUR/USD", "GBP/USD", "NDX"]
 
-# تخزين الشموع وآخر وقت إشعار لكل أصل لمنع التكرار
+# تخزين الشموع وآخر وقت إشعار لكل (أصل + فريم) لمنع التكرار
+# المفتاح بصيغة: "XAU/USD|5min"
 candles_store: dict[str, pd.DataFrame] = {}
 last_alerted_candle: dict[str, str] = {}
 latest_signals: list[dict] = []
@@ -37,9 +40,14 @@ latest_signals: list[dict] = []
 app = FastAPI(title="Trading Signals Backend")
 
 
+def _store_key(symbol: str, tf: str) -> str:
+    return f"{symbol}|{tf}"
+
+
 def _interval_seconds(tf: str) -> int:
     mapping = {
         "1min": 60,
+        "3min": 180,
         "5min": 300,
         "15min": 900,
         "30min": 1800,
@@ -66,7 +74,7 @@ async def fetch_initial_history(symbol: str, interval: str = "5min", outputsize:
 
     values = data.get("values")
     if not values:
-        logger.warning("No historical candles for %s: %s", symbol, data.get("message", data))
+        logger.warning("No historical candles for %s (%s): %s", symbol, interval, data.get("message", data))
         return pd.DataFrame()
 
     df = pd.DataFrame(values)
@@ -80,15 +88,16 @@ async def fetch_initial_history(symbol: str, interval: str = "5min", outputsize:
     return df[["timestamp", "open", "high", "low", "close", "volume"]]
 
 
-def update_candle_with_tick(symbol: str, price: float, tick_ts: float, interval: str) -> str | None:
+def update_candle_with_tick(symbol: str, tf: str, price: float, tick_ts: float) -> str | None:
     """
-    يحدّث الشمعة الحالية بالـ Tick الجديد، وإذا بدأت شمعة جديدة يُعيد طابع الشمعة المغلقة للتقييم.
+    يحدّث الشمعة الحالية لفريم معين بالـ Tick الجديد، وإذا بدأت شمعة جديدة يُعيد طابع الشمعة المغلقة للتقييم.
     """
-    df = candles_store.get(symbol)
+    key = _store_key(symbol, tf)
+    df = candles_store.get(key)
     if df is None or df.empty:
         return None
 
-    bucket_sec = _interval_seconds(interval)
+    bucket_sec = _interval_seconds(tf)
     bucket_start = int(tick_ts // bucket_sec) * bucket_sec
     candle_ts_str = datetime.fromtimestamp(bucket_start, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -114,22 +123,24 @@ def update_candle_with_tick(symbol: str, price: float, tick_ts: float, interval:
             "volume": 0.0,
         }
         df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True).tail(300).reset_index(drop=True)
-        candles_store[symbol] = df
+        candles_store[key] = df
 
     return closed_candle_ts
 
 
-async def evaluate_and_notify(symbol: str, candle_ts: str) -> None:
-    if last_alerted_candle.get(symbol) == candle_ts:
+async def evaluate_and_notify(symbol: str, tf: str, candle_ts: str) -> None:
+    key = _store_key(symbol, tf)
+    if last_alerted_candle.get(key) == candle_ts:
         return
 
-    df = candles_store.get(symbol)
-    signal = analyze_candles(df, symbol=symbol, timeframe=TIMEFRAME, min_score=MIN_SCORE)
+    df = candles_store.get(key)
+    signal = analyze_candles(df, symbol=symbol, timeframe=tf, min_score=MIN_SCORE)
     if signal:
-        last_alerted_candle[symbol] = candle_ts
+        last_alerted_candle[key] = candle_ts
+        signal["timeframe"] = tf
         signal["timestamp"] = candle_ts
         latest_signals.insert(0, signal)
-        del latest_signals[50:]
+        del latest_signals[80:]
         send_signal_notification(signal)
 
 
@@ -137,11 +148,12 @@ async def websocket_worker() -> None:
     init_firebase()
 
     for sym in SYMBOLS:
-        hist = await fetch_initial_history(sym, interval=TIMEFRAME, outputsize=250)
-        if not hist.empty:
-            candles_store[sym] = hist
-            logger.info("Loaded %d candles for %s", len(hist), sym)
-        await asyncio.sleep(1.0)
+        for tf in SCALP_TIMEFRAMES:
+            hist = await fetch_initial_history(sym, interval=tf, outputsize=250)
+            if not hist.empty:
+                candles_store[_store_key(sym, tf)] = hist
+                logger.info("Loaded %d candles for %s [%s]", len(hist), sym, tf)
+            await asyncio.sleep(1.2)
 
     if not TWELVE_DATA_API_KEY:
         logger.warning("TWELVE_DATA_API_KEY is not set. Waiting in idle mode.")
@@ -158,7 +170,7 @@ async def websocket_worker() -> None:
                     "params": {"symbols": ",".join(SYMBOLS)},
                 }
                 await ws.send(json.dumps(subscribe_msg))
-                logger.info("Subscribed to Twelve Data WebSocket for: %s", SYMBOLS)
+                logger.info("Subscribed to Twelve Data WebSocket for: %s on timeframes: %s", SYMBOLS, SCALP_TIMEFRAMES)
 
                 async for raw_msg in ws:
                     data = json.loads(raw_msg)
@@ -168,9 +180,10 @@ async def websocket_worker() -> None:
                         if sym in SYMBOLS and price_raw is not None:
                             price = float(price_raw)
                             ts_val = float(data.get("timestamp") or datetime.now(timezone.utc).timestamp())
-                            closed_ts = update_candle_with_tick(sym, price, ts_val, TIMEFRAME)
-                            if closed_ts:
-                                await evaluate_and_notify(sym, closed_ts)
+                            for tf in SCALP_TIMEFRAMES:
+                                closed_ts = update_candle_with_tick(sym, tf, price, ts_val)
+                                if closed_ts:
+                                    await evaluate_and_notify(sym, tf, closed_ts)
         except Exception as exc:
             logger.error("WebSocket error: %s. Reconnecting in 5s...", exc)
             await asyncio.sleep(5)
@@ -185,7 +198,8 @@ async def on_startup() -> None:
 def health_check():
     return {
         "status": "ok",
-        "symbols_loaded": {k: len(v) for k, v in candles_store.items()},
+        "timeframes": SCALP_TIMEFRAMES,
+        "series_loaded": {k: len(v) for k, v in candles_store.items()},
         "recent_signals_count": len(latest_signals),
     }
 
@@ -194,7 +208,7 @@ def health_check():
 def test_signal():
     sample = {
         "symbol": "BTC/USD",
-        "timeframe": TIMEFRAME,
+        "timeframe": "5min",
         "side": "BUY",
         "score": 8,
         "entry": 95000.0,
@@ -209,11 +223,12 @@ def test_signal():
 
 
 @app.get("/signals")
-def get_signals(test: bool = False):
+def get_signals(test: bool = False, timeframe: str | None = None):
     if test and not latest_signals:
+        tf_sample = timeframe if timeframe in SCALP_TIMEFRAMES else "5min"
         sample = {
             "symbol": "XAU/USD",
-            "timeframe": TIMEFRAME,
+            "timeframe": tf_sample,
             "side": "BUY",
             "score": 8,
             "entry": 2650.40,
@@ -224,7 +239,11 @@ def get_signals(test: bool = False):
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
         }
         return {"signals": [sample]}
-    return {"signals": latest_signals}
+
+    items = latest_signals
+    if timeframe and timeframe.lower() != "all":
+        items = [s for s in items if (s.get("timeframe") or "").lower() == timeframe.lower()]
+    return {"signals": items}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -266,18 +285,38 @@ def web_app():
     </div>
   </div>
   <div id="status" class="status">جاري الاتصال بالسيرفر...</div>
+  <div id="tfFilters" class="filters"></div>
   <div id="symbolFilters" class="filters"></div>
   <div id="scoreFilters" class="filters"></div>
   <div id="list"></div>
 
   <script>
+    var timeframes = ["الكل", "1min", "3min", "5min", "15min"];
     var symbols = ["الكل", "XAU/USD", "NDX", "BTC/USD", "EUR/USD", "GBP/USD"];
     var scores = [6, 7, 8];
+    var selectedTf = "الكل";
     var selectedSymbol = "الكل";
     var minScore = 7;
     var allSignals = [];
 
     function renderFilters() {
+      var tfEl = document.getElementById("tfFilters");
+      tfEl.innerHTML = "";
+      for (var t = 0; t < timeframes.length; t++) {
+        (function(tfVal) {
+          var tBtn = document.createElement("button");
+          tBtn.type = "button";
+          tBtn.className = selectedTf === tfVal ? "chip active" : "chip";
+          tBtn.textContent = tfVal;
+          tBtn.addEventListener("click", function() {
+            selectedTf = tfVal;
+            renderFilters();
+            renderList();
+          });
+          tfEl.appendChild(tBtn);
+        })(timeframes[t]);
+      }
+
       var symEl = document.getElementById("symbolFilters");
       symEl.innerHTML = "";
       for (var i = 0; i < symbols.length; i++) {
@@ -317,9 +356,10 @@ def web_app():
       var out = [];
       for (var i = 0; i < allSignals.length; i++) {
         var item = allSignals[i];
+        var okTf = selectedTf === "الكل" || (item.timeframe || "").toLowerCase() === selectedTf.toLowerCase();
         var okSym = selectedSymbol === "الكل" || (item.symbol || "").toLowerCase() === selectedSymbol.toLowerCase();
         var okScore = Number(item.score || 0) >= minScore;
-        if (okSym && okScore) {
+        if (okTf && okSym && okScore) {
           out.push(item);
         }
       }
@@ -328,7 +368,7 @@ def web_app():
 
     function copySignal(item) {
       if (!item) return;
-      var txt = (item.symbol || "") + " (" + (item.side || "") + ") | Entry: " + item.entry + " | SL: " + item.sl + " | TP1: " + item.tp1 + " | TP2: " + item.tp2;
+      var txt = (item.symbol || "") + " [" + (item.timeframe || "") + "] (" + (item.side || "") + ") | Entry: " + item.entry + " | SL: " + item.sl + " | TP1: " + item.tp1 + " | TP2: " + item.tp2;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt);
       }
@@ -419,7 +459,8 @@ def web_app():
     function loadSignals(useTest) {
       var statusEl = document.getElementById("status");
       statusEl.textContent = "جاري التحديث...";
-      fetch("/signals?test=" + Boolean(useTest))
+      var tfParam = selectedTf !== "الكل" ? "&timeframe=" + encodeURIComponent(selectedTf) : "";
+      fetch("/signals?test=" + Boolean(useTest) + tfParam)
         .then(function(res) { return res.json(); })
         .then(function(data) {
           allSignals = data.signals || [];
