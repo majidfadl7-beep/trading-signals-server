@@ -1,3 +1,4 @@
+from fastapi.responses import HTMLResponse
 import asyncio
 import json
 import logging
@@ -222,3 +223,137 @@ def get_signals(test: bool = False):
         }
         return {"signals": [sample]}
     return {"signals": latest_signals}
+@app.get("/", response_class=HTMLResponse)
+def web_app():
+    return """
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0d1117" />
+  <title>تنبيهات الصفقات اللحظية</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; padding: 14px; }
+    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    h1 { font-size: 18px; margin: 0; }
+    .btns button { background: #161b22; color: #58a6ff; border: 1px solid #30363d; border-radius: 8px; padding: 6px 12px; cursor: pointer; margin-right: 6px; }
+    .status { color: #8b949e; font-size: 12px; margin-bottom: 10px; }
+    .filters { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 8px; }
+    .chip { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+    .chip.active { background: #00e676; color: #0d1117; border-color: #00e676; font-weight: bold; }
+    .card { background: #161b22; border: 1px solid #30363d; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+    .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .badge-buy { background: rgba(0,230,118,0.16); color: #00e676; padding: 4px 10px; border-radius: 8px; font-weight: bold; font-size: 13px; }
+    .badge-sell { background: rgba(255,82,82,0.16); color: #ff5252; padding: 4px 10px; border-radius: 8px; font-weight: bold; font-size: 13px; }
+    .prices { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; margin-bottom: 10px; }
+    .price-box small { display: block; color: #8b949e; font-size: 11px; }
+    .price-box strong { font-size: 14px; }
+    .reasons { color: #8b949e; font-size: 12px; margin-bottom: 8px; }
+    .card-foot { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #6e7681; }
+    .copy-btn { background: transparent; color: #58a6ff; border: none; cursor: pointer; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <h1>تنبيهات الصفقات اللحظية</h1>
+    <div class="btns">
+      <button onclick="loadSignals(true)">تجربة</button>
+      <button onclick="loadSignals(false)">تحديث</button>
+    </div>
+  </div>
+  <div id="status" class="status">جاري الاتصال بالسيرفر...</div>
+  <div id="symbolFilters" class="filters"></div>
+  <div id="scoreFilters" class="filters"></div>
+  <div id="list"></div>
+
+  <script>
+    const symbols = ["الكل", "XAU/USD", "NDX", "BTC/USD", "EUR/USD", "GBP/USD"];
+    const scores = [6, 7, 8];
+    let selectedSymbol = "الكل";
+    let minScore = 7;
+    let allSignals = [];
+
+    function renderFilters() {
+      const symEl = document.getElementById("symbolFilters");
+      symEl.innerHTML = symbols.map(s =>
+        <button class="chip ${selectedSymbol === s ? "active" : ""}" onclick="setSymbol('${s}')">${s}</button>
+      ).join("");
+
+      const scEl = document.getElementById("scoreFilters");
+      scEl.innerHTML = scores.map(sc =>
+        <button class="chip ${minScore === sc ? "active" : ""}" onclick="setScore(${sc})">القوة ${sc}/10+</button>
+      ).join("");
+    }
+
+    function setSymbol(s) { selectedSymbol = s; renderFilters(); renderList(); }
+    function setScore(sc) { minScore = sc; renderFilters(); renderList(); }
+
+    function copySignal(idx) {
+      const item = filteredList()[idx];
+      if (!item) return;
+      const txt = ${item.symbol} (${item.side}) | Entry: ${item.entry} | SL: ${item.sl} | TP1: ${item.tp1} | TP2: ${item.tp2};
+      navigator.clipboard?.writeText(txt);
+      alert("تم نسخ تفاصيل الصفقة");
+    }
+
+    function filteredList() {
+      return allSignals.filter(item => {
+        const okSym = selectedSymbol === "الكل" || (item.symbol || "").toLowerCase() === selectedSymbol.toLowerCase();
+        const okScore = Number(item.score || 0) >= minScore;
+        return okSym && okScore;
+      });
+    }
+
+    function renderList() {
+      const listEl = document.getElementById("list");
+      const items = filteredList();
+      if (!items.length) {
+        listEl.innerHTML = <div class="status" style="text-align:center;padding:30px;">لا توجد صفقات مطابقة حالياً (يمكنك الضغط على "تجربة" لعرض نموذج).</div>;
+        return;
+      }
+      listEl.innerHTML = items.map((s, i) => {
+        const isBuy = (s.side || "").toUpperCase() === "BUY";
+        return `
+          <div class="card">
+            <div class="card-head">
+              <strong>${s.symbol} • ${s.timeframe || "5min"}</strong>
+              <span class="${isBuy ? "badge-buy" : "badge-sell"}">${isBuy ? "شراء (BUY)" : "بيع (SELL)"} | ${s.score}/10</span>
+            </div>
+            <div class="prices">
+              <div class="price-box"><small>الدخول</small><strong>${s.entry}</strong></div>
+              <div class="price-box"><small>الوقف (SL)</small><strong style="color:#ff5252">${s.sl}</strong></div>
+              <div class="price-box"><small>هدف 1</small><strong style="color:#00e676">${s.tp1}</strong></div>
+              <div class="price-box"><small>هدف 2</small><strong style="color:#69f0ae">${s.tp2}</strong></div>
+            </div>
+            ${s.reasons ? <div class="reasons">${s.reasons}</div> : ""}
+            <div class="card-foot">
+              <span>${s.timestamp || ""}</span>
+              <button class="copy-btn" onclick="copySignal(${i})">نسخ</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function loadSignals(useTest = false) {
+      const statusEl = document.getElementById("status");
+      statusEl.textContent = "جاري التحديث...";
+      try {
+        const res = await fetch(/signals?test=${useTest});
+        const data = await res.json();
+        allSignals = data.signals || [];
+        statusEl.textContent = متصل بالسيرفر • عدد الإشارات: ${allSignals.length};
+        renderList();
+      } catch (err) {
+        statusEl.textContent = "تعذر الاتصال بالسيرفر، أعد المحاولة.";
+      }
+    }
+
+    renderFilters();
+    loadSignals(false);
+    setInterval(() => loadSignals(false), 15000);
+  </script>
+</body>
+</html>
+"""
