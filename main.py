@@ -206,7 +206,7 @@ def test_signal():
     }
     sent = send_signal_notification(sample)
     return {"notification_sent": sent, "signal": sample}
-    @app.get("/signals")
+@app.get("/signals")
 def get_signals(test: bool = False):
     if test and not latest_signals:
         sample = {
@@ -220,7 +220,7 @@ def get_signals(test: bool = False):
             "tp2": 2685.00,
             "reasons": "فوق EMA 200 | SuperTrend صاعد | تقاطع MACD إيجابي",
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-        }
+                 }
         return {"signals": [sample]}
     return {"signals": latest_signals}
 @app.get("/", response_class=HTMLResponse)
