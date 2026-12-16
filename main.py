@@ -1,4 +1,3 @@
-from fastapi.responses import HTMLResponse
 import asyncio
 import json
 import logging
@@ -8,8 +7,9 @@ from datetime import datetime, timezone
 import httpx
 import pandas as pd
 import websockets
-from fastapi import FastAPI
 from dotenv import load_dotenv
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 
 from indicators import analyze_candles
 from notifier import init_firebase, send_signal_notification
@@ -206,6 +206,8 @@ def test_signal():
     }
     sent = send_signal_notification(sample)
     return {"notification_sent": sent, "signal": sample}
+
+
 @app.get("/signals")
 def get_signals(test: bool = False):
     if test and not latest_signals:
@@ -220,13 +222,14 @@ def get_signals(test: bool = False):
             "tp2": 2685.00,
             "reasons": "فوق EMA 200 | SuperTrend صاعد | تقاطع MACD إيجابي",
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-                 }
+        }
         return {"signals": [sample]}
     return {"signals": latest_signals}
+
+
 @app.get("/", response_class=HTMLResponse)
 def web_app():
-    return """
-<!DOCTYPE html>
+    return """<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
@@ -355,5 +358,4 @@ def web_app():
     setInterval(() => loadSignals(false), 15000);
   </script>
 </body>
-</html>
-"""
+</html>"""
